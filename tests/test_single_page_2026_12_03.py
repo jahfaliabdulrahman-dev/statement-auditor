@@ -424,3 +424,62 @@ def test_listing_only_evidence_defaults_to_cited_rows_and_folds_full_scan(public
     assert "اعرض كل ما فحصه" in shown_note["value"]
     body_all, _all_note, *_ = app.evidence_panel(True, sess)
     assert body_all.count("<li>") == 10
+
+
+def test_chunk_rows_does_not_flag_non_movement_rows_as_suspect():
+    from statement_qa.chunking import chunk_rows
+
+    rows = [
+        {"page": 1, "row_no": 1, "kind": "txn", "side": "debit", "type": "سحب صراف آلي",
+         "movement": "173.45", "balance": "239.43", "desc": "سحب مصطنع", "ok": False},
+        {"page": 1, "row_no": 2, "kind": "txn", "side": "", "type": "",
+         "movement": "0.00", "balance": "239.43", "desc": "سطر إجماليات", "ok": False},
+    ]
+    text = chunk_rows(rows)[0].text
+    lines = text.splitlines()
+    assert "[صف مشبوه — يحتاج مراجعة]" in lines[1]
+    assert "صف 2: ليس حركة" in lines[2] and "مشبوه" not in lines[2]
+
+
+def test_record_qa_row_stores_only_shown_evidence_and_clears_on_failure(public):  # noqa: F811
+    from types import SimpleNamespace
+    from statement_qa import ledger as L
+
+    app, visitor = public
+    sess = visitor()
+    app.try_now(sess)
+    res_narrow = SimpleNamespace(
+        used_row_nos=[1, 2, 3], computed_row_nos=[2], cited_row_ids=[2],
+        tools_used=["count_movements", "search_rows"], refused=False,
+        tools_failed=False, ungrounded=False, citation_mode="typed",
+    )
+    app._record_qa_row(sess, res_narrow, "سؤال ضيق الأدلة", "جواب (صفحة 1، صف 2)")
+    res_failed = SimpleNamespace(
+        used_row_nos=[1, 2, 3], computed_row_nos=[2], cited_row_ids=[2],
+        tools_used=["search_rows"], refused=True,
+        tools_failed=True, ungrounded=False, citation_mode="prose",
+    )
+    app._record_qa_row(sess, res_failed, "سؤال تعذرت أدواته", "تعذّرت الأدوات")
+    conn = L.read_ledger(app._ledger_ui.ledger_file(sess.home, app._ledger_key(sess)))
+    try:
+        rows_narrow = conn.execute(
+            "SELECT v.row_no FROM qa_evidence e JOIN rows_verified v ON v.id = e.row_id "
+            "JOIN qa q ON q.id = e.qa_id WHERE q.question = ? ORDER BY v.row_no",
+            ("سؤال ضيق الأدلة",),
+        ).fetchall()
+        rows_failed = conn.execute(
+            "SELECT v.row_no FROM qa_evidence e JOIN rows_verified v ON v.id = e.row_id "
+            "JOIN qa q ON q.id = e.qa_id WHERE q.question = ?",
+            ("سؤال تعذرت أدواته",),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [r[0] for r in rows_narrow] == [2]
+    assert rows_failed == []
+
+
+def test_to_xlsx_incomplete_date_label_is_accurate():
+    from tools import to_xlsx
+
+    assert "ليس ٨ خانات" in to_xlsx._DATE_STATUS_AR["incomplete"]
+    assert "أقل من ٨ خانات" not in to_xlsx._DATE_STATUS_AR["incomplete"]

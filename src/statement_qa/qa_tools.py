@@ -28,6 +28,7 @@ happens to repeat in prose; and it never enters the text the model reads.
 """
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date as _date
 from decimal import Decimal, InvalidOperation
@@ -115,18 +116,31 @@ def _parse_date_arg(value, name: str) -> str | None:
     """تاريخُ وسيطٍ (من/إلى) ⇒ `YYYY-MM-DD` — أو `None`، أو **خطأُ أداةٍ مسمّى**.
 
     والقبول: `2026-03-15` · `2026/03/15` · `20260315` · أرقامٌ عربيةٌ-هنديةٌ أو ممتدّة — وهو قبولُ
-    قارئ التاريخ الوحيد `contract_rows.normalize_date` (لا قارئَ للوسائط غيرُ قارئ الخانات). وما سواها
-    **يُرفض بحدِّ الأداة**: «صيغةُ التاريخ غيرُ مفهومة — استعمل YYYY-MM-DD». ولا يُقرأ تاريخٌ
-    تخمينًا، ولا يُحوَّل فشلُ القراءة إلى «لا توجد حركات».
+    قارئ التاريخ الوحيد `contract_rows.normalize_date` (لا قارئَ للوسائط غيرُ قارئ الخانات).
+    وفي وسائط المدى (`date_from`/`date_to`) تُقبَل كذلك صيغُ الشهر (`YYYY-MM` أو `YYYY/MM`) والسنة
+    (`YYYY`) وتُوسَّع إلى أوّل/آخر يومٍ في الشهر أو السنة، بينما تظلُّ `balance_on(date=…)` صارمةً.
+    وما سواها **يُرفض بحدِّ الأداة**: «صيغةُ التاريخ غيرُ مفهومة — استعمل YYYY-MM-DD». ولا يُقرأ
+    تاريخٌ تخمينًا، ولا يُحوَّل فشلُ القراءة إلى «لا توجد حركات».
     """
     raw = str(value or "").strip()
     if not raw:
         return None
-    from statement_qa.contract_rows import normalize_date     # noqa: PLC0415 — خفيفٌ بلا تبعيّات
+    from statement_qa.contract_rows import normalize_date, to_ascii_digits     # noqa: PLC0415 — خفيفٌ بلا تبعيّات
 
     iso = normalize_date(raw)[0]
     if iso:
         return iso
+    if name in ("date_from", "date_to"):
+        norm = to_ascii_digits(raw).strip()
+        if m := re.fullmatch(r"(\d{4})[-/](\d{1,2})", norm):
+            y, mo = int(m.group(1)), int(m.group(2))
+            if 1900 <= y <= 2100 and 1 <= mo <= 12:
+                day = 1 if name == "date_from" else calendar.monthrange(y, mo)[1]
+                return f"{y:04d}-{mo:02d}-{day:02d}"
+        if m := re.fullmatch(r"(\d{4})", norm):
+            y = int(m.group(1))
+            if 1900 <= y <= 2100:
+                return f"{y:04d}-01-01" if name == "date_from" else f"{y:04d}-12-31"
     raise ValueError(
         f"{name}={value!r} تاريخٌ غيرُ مفهوم — حدُّ الأداة: تواريخُ ميلاديّةٌ بصيغة YYYY-MM-DD")
 
@@ -569,9 +583,21 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
             # ⇒ يسمّيها `_unread_note` كما تسمّيها المجاميعُ الناجحة. وعلى قاعدةٍ كاملةٍ لا كلمةَ زائدة.
             suffix = _unread_note() if page is None else ""
             if date_from or date_to:
-                return _empty_result(_parse_date_arg(date_from, "date_from"),
-                                     _parse_date_arg(date_to, "date_to"),
-                                     len(undated_rows)) + suffix
+                d_from = _parse_date_arg(date_from, "date_from")
+                d_to = _parse_date_arg(date_to, "date_to")
+                if _outside_period(d_from, d_to):
+                    return _empty_result(d_from, d_to, len(undated_rows)) + suffix
+                base_msg = _empty_result(d_from, d_to, len(undated_rows))
+                has_extra = (side != "الكل" or bool((keyword or "").strip())
+                             or bool((tx_type or "").strip())
+                             or amount is not None or amount_min is not None
+                             or amount_max is not None)
+                if page is None and has_extra:
+                    in_range = len(_filtered(date_from=date_from, date_to=date_to))
+                    return (f"المجموع = 0.00 ريال | عدد الحركات = 0"
+                            f" · إجمالي الحركات في هذا المدى = {in_range}"
+                            f" · {base_msg}{suffix}")
+                return base_msg + suffix
             return "لا توجد حركات مطابقة لهذا الفلتر في الكشف." + suffix
         vals = [_dec(r.get("movement")) for r in sel]
         total = sum((v for v in vals if v is not None), Decimal("0"))
@@ -635,8 +661,21 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
         if d_from or d_to:
             note = f"{note} | المدى {d_from or '…'} إلى {d_to or '…'}"
         if not sel and (d_from or d_to):
-            # سؤالُ عدٍّ بلا تاريخٍ يُجاب «العدد = 0» صريحًا؛ وبمدىً يُجاب بحدِّ المدّة.
-            return _empty_result(d_from, d_to, len(undated_rows))
+            # سؤالُ عدٍّ بلا تاريخٍ يُجاب «العدد = 0» صريحًا؛ وبمدىً يُجاب بحدِّ المدّة أو الصفر الموثَّق.
+            if _outside_period(d_from, d_to):
+                return _empty_result(d_from, d_to, len(undated_rows)) + _unread_note()
+            has_extra = (side != "الكل" or bool((keyword or "").strip())
+                         or bool((tx_type or "").strip())
+                         or amount is not None or amount_min is not None
+                         or amount_max is not None
+                         or bool(date_encoding) or bool(printed_date_encoding))
+            range_hint = (f" · إجمالي الحركات في هذا المدى = {len(_filtered(date_from=date_from, date_to=date_to))}"
+                          if has_extra else "")
+            undated_tail = (f" · و{len(undated_rows)} صفًّا بلا تاريخٍ مقروء لم يُفحَص بالتاريخ"
+                            if undated_rows else "")
+            return (f"العدد = 0 {'صفًّا' if by_date else 'حركة'} "
+                    f"(الفلتر: {note}){range_hint} · لا توجد حركات مطابقة لهذا الفلتر."
+                    f"{undated_tail}" + _unread_note())
         return (f"العدد = {len(sel)} {'صفًّا' if by_date else 'حركة'} "
                 f"(الفلتر: {note})" + _unread_note())
 

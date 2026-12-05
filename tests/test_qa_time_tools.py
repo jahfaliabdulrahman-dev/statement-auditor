@@ -140,3 +140,38 @@ def test_no_phrase_list_was_added_to_forbid_a_sentence():
         forbidden = {n for n in stored
                      if n.upper().startswith(("_ABSENCE", "_AMBIG", "_REFUSAL", "_BANNED"))}
         assert not forbidden, f"{name}: أُضيفت قائمةُ عبارات: {sorted(forbidden)}"
+
+
+def test_month_and_year_ranges_accepted_in_date_from_and_date_to_only():
+    by, _trace = _tools()
+    got_dash = by["count_movements"].invoke({"date_from": "2026-03", "date_to": "2026-03"})
+    got_slash = by["count_movements"].invoke({"date_from": "2026/03", "date_to": "2026/03"})
+    got_ar = by["count_movements"].invoke({"date_from": "٢٠٢٦-٠٣", "date_to": "٢٠٢٦-٠٣"})
+    got_year = by["sum_movements"].invoke({"date_from": "2026", "date_to": "2026"})
+    assert "العدد = 3 حركة" in got_dash and "العدد = 3 حركة" in got_slash and "العدد = 3 حركة" in got_ar
+    assert "المجموع = 795.86" in got_year and "عدد الحركات = 3" in got_year
+
+    for bad_call in (
+        lambda: by["balance_on"].invoke({"date": "2026-03"}),
+        lambda: by["count_movements"].invoke({"date_from": "2026-11-31"}),
+    ):
+        with pytest.raises(Exception) as ei:
+            bad_call()
+        assert "تاريخٌ غيرُ مفهوم" in str(ei.value) or "حدُّ الأداة" in str(ei.value)
+
+
+def test_zero_count_and_sum_inside_populated_range_report_range_total():
+    by, trace = _tools()
+    c_zero = by["count_movements"].invoke({
+        "tx_type": "تحويل وارد", "date_from": "2026-03", "date_to": "2026-03",
+    })
+    assert "العدد = 0 حركة" in c_zero
+    assert "إجمالي الحركات في هذا المدى = 3" in c_zero
+    assert trace[-1]["row_nos"] == []
+
+    s_zero = by["sum_movements"].invoke({
+        "tx_type": "تحويل وارد", "date_from": "2026-03", "date_to": "2026-03",
+    })
+    assert "المجموع = 0.00 ريال | عدد الحركات = 0" in s_zero
+    assert "إجمالي الحركات في هذا المدى = 3" in s_zero
+    assert trace[-1]["row_nos"] == []

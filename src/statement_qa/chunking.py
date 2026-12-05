@@ -34,6 +34,11 @@ def _fmt_row(r: dict, idx: int) -> str:
     kind = r.get("kind")
     if kind == "opening":
         return f"صف {idx}: رصيد افتتاحي = {bal}"
+    from statement_qa.render import is_non_movement
+
+    if is_non_movement(r):
+        desc = (r.get("desc") or "سطر إجماليات الصفحة").replace("\n", " ").strip()
+        return f"صف {idx}: ليس حركة ({desc}) → الرصيد = {bal}"
     mv = r.get("movement")
     side = _SIDE_AR.get(r.get("side") or "", "غير محسوم")
     typ = r.get("type") or ""

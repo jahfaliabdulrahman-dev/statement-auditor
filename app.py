@@ -2090,14 +2090,9 @@ def _store_fallback_views(sess, df: pd.DataFrame) -> None:
 BUILT_COL = "بُني عليه الجواب"
 
 
-def _store_evidence_views(sess, res, df: pd.DataFrame, note: str) -> None:
-    """**ما بُني عليه الجواب افتراضًا، و«كلُّ ما فحصه» بطلب (قرارُ المالك 2026-12-02).**
-
-    الأثرُ كلُّه كان يُعرض فرأى المستخدمُ صفوفَ بحثٍ لا علاقة لها بالجواب؛ وعرضُ الاستشهاد وحده يُعيد عطبَ
-    بروفة CP1 («عبر 4 حركات» تحتها ثلاث). فالمعروضُ = (ما استشهد به ∪ ما دخل في الحساب) ∩ الأثر
-    (`computed_row_nos`). **وتحذيرُ الاستشهاد بلا شاهد يبقى في الملاحظتين** (بوّابةُ أ-٤ — مراجعةُ Gemini).
-    """
-    used = list(res.used_row_nos or [])
+def _evidence_shown_nos(res) -> tuple[list[int], list[int]]:
+    """الصفوفُ التي بُني عليها الجوابُ افتراضًا، إلى جانب كامل الأثر المفحوص."""
+    used = list(getattr(res, "used_row_nos", None) or [])
     cited = set(getattr(res, "cited_row_ids", None) or [])
     if not used:                                   # بلا أثر: الاستشهاداتُ بلفظها (`_typed_evidence`)
         used = sorted(cited)
@@ -2108,6 +2103,17 @@ def _store_evidence_views(sess, res, df: pd.DataFrame, note: str) -> None:
         shown = sorted(witnessed_cited)
     else:
         shown = sorted((cited | set(getattr(res, "computed_row_nos", None) or [])) & used_set) or used
+    return shown, used
+
+
+def _store_evidence_views(sess, res, df: pd.DataFrame, note: str) -> None:
+    """**ما بُني عليه الجواب افتراضًا، و«كلُّ ما فحصه» بطلب (قرارُ المالك 2026-12-02).**
+
+    الأثرُ كلُّه كان يُعرض فرأى المستخدمُ صفوفَ بحثٍ لا علاقة لها بالجواب؛ وعرضُ الاستشهاد وحده يُعيد عطبَ
+    بروفة CP1 («عبر 4 حركات» تحتها ثلاث). فالمعروضُ = (ما استشهد به ∪ ما دخل في الحساب) ∩ الأثر
+    (`computed_row_nos`). **وتحذيرُ الاستشهاد بلا شاهد يبقى في الملاحظتين** (بوّابةُ أ-٤ — مراجعةُ Gemini).
+    """
+    shown, used = _evidence_shown_nos(res)
     if df is not None and not df.empty and "#" in df.columns:
         df.insert(1, BUILT_COL, ["✓" if int(n) in set(shown) else "" for n in df["#"]])
     warn = ""
@@ -2351,7 +2357,10 @@ def _record_qa_row(sess, res, question: str, displayed: str) -> None:
         # **الترجمةُ من صفوف العقد لا من سطح العرض:** العرضُ بلا `row_no`، والعقدُ يحمله؛ والصفّان
         # متوازيان بالبناء (`_view_rows(contract)`) ⇒ فالمؤشّرُ نفسه.
         contract = sess.state.get("rows_contract") or []
-        nos = (res.used_row_nos or []) or (res.cited_row_ids or [])
+        if render_evidence_mode(res) == "none":
+            nos = []
+        else:
+            nos, _ = _evidence_shown_nos(res)
         pairs = [(contract[n - 1].get("page"), contract[n - 1].get("row_no"))
                  for n in nos if 1 <= n <= len(contract)]
         ids = _ledger.row_ids_for(conn, pairs)
