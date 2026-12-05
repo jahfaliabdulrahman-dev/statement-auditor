@@ -470,6 +470,83 @@ HEAD = """
 <link href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">
 """
 
+# **تمديدُ إطار Hugging Face Space بلا سقفِ الأربعِ قفزات (مقيس في Gradio 6.27.0 · `Blocks-lJbBDRH6.js`):**
+# تعطّل المكتبةُ التمريرَ الداخليَّ للإطار (`SET_SCROLLING: false`) وتوقف دالّةُ `Ke()` إرسالَ الارتفاع
+# نهائيًّا إذا زاد الارتفاعُ أكثرَ من أربع مرات متتالية (`consecutive_grows > 4`) — وهو ما يقع دائمًا عند
+# قراءةِ كشفٍ طويلٍ ثمّ إظهار عمود النتائج (`loaded`)، ومع إخفاء `footer` تصبح `footer_height === 0`
+# فيتجمّد ارتفاعُ الإطار عند نحو 1150px وتختفي أسفلُ الصفحة. نقيس قاعَ المحتوى بتعطيل `flexGrow`
+# لحظيًا ثمّ إعادته ومسح `mo.takeRecords()` حتى لا ينشأ ارتدادُ تمدّدٍ لانهائيّ، ونرسل الارتفاع إلى `parentIFrame.size`.
+IFRAME_RESIZE_JS = """() => {
+  if (window.parent === window) return;
+  const main = document.querySelector("main.contain");
+  if (!main) return;
+  let mo = null;
+  let last = 0;
+  let lastAt = 0;
+  let sameRetries = 0;
+  let raf = 0;
+  let tries = 0;
+  let timer = 0;
+  const measure = () => {
+    const root = main.firstElementChild;
+    if (!root) return Math.ceil(main.getBoundingClientRect().bottom + window.scrollY) + 32;
+    const prev = root.style.flexGrow;
+    root.style.flexGrow = "0";
+    const h = Math.ceil(root.getBoundingClientRect().bottom + window.scrollY) + 32;
+    root.style.flexGrow = prev;
+    if (mo) mo.takeRecords();
+    return h;
+  };
+  const sync = () => {
+    raf = 0;
+    const p = window.parentIFrame;
+    if (!p || typeof p.size !== "function") {
+      if (!timer && tries < 60) {
+        timer = setTimeout(() => {
+          timer = 0;
+          tries += 1;
+          sync();
+        }, 150);
+      }
+      return;
+    }
+    const h = measure();
+    if (!(h > 0)) return;
+    const now = Date.now();
+    if (Math.abs(h - last) >= 2) {
+      sameRetries = 0;
+    } else if (h > window.innerHeight + 4 && now - lastAt > 250 && sameRetries < 3) {
+      sameRetries += 1;
+    } else {
+      return;
+    }
+    last = h;
+    lastAt = now;
+    p.size(h);
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(sync);
+  };
+  if (typeof MutationObserver === "function") {
+    mo = new MutationObserver(schedule);
+    mo.observe(main, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class", "hidden", "open"],
+    });
+  }
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(schedule);
+    ro.observe(main);
+    if (main.firstElementChild) ro.observe(main.firstElementChild);
+  }
+  window.addEventListener("gradio:iframe-resizer-ready", schedule);
+  document.addEventListener("load", schedule, true);
+  window.addEventListener("resize", schedule);
+  schedule();
+}"""
+
 HERO = """
 <div class="hero">
   <div class="hero-text">
@@ -2688,4 +2765,4 @@ if __name__ == "__main__":
     # عامّة ومخرجاتِها في `localStorage` المتصفّح (`run_history`). قِيس في متصفّحٍ على هذا التطبيق: ما كُتب في خانة
     # المفتاح محفوظٌ في مدخلات `/answer`، وجدولُ الكشف في مخرجات «جرّب الآن»، ويبقيان بعد إغلاق الصفحة. ومفتاحُ
     # المكتبة نفسُها يُطفئه ويمحو ما حفظه هذا التطبيقُ في المتصفّح. يحرسه `test_condition_4_no_run_history_is_kept`.
-    demo.launch(theme=THEME, css=RTL_CSS, head=HEAD, run_history=False, i18n=UI_I18N)
+    demo.launch(theme=THEME, css=RTL_CSS, head=HEAD, js=IFRAME_RESIZE_JS, run_history=False, i18n=UI_I18N)

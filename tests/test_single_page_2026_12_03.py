@@ -8,6 +8,10 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
+import subprocess
+
+import pytest
 
 from test_try_now import public  # noqa: F401 — السطحُ العامّ بفخّ الشبكة
 
@@ -181,3 +185,138 @@ def test_kpi_suspects_count_movements_only(public):  # noqa: F811
     assert app._n_suspect(rows) == 1
     html = app._kpi_of(rows)
     assert ">2<" in html and ">1<" in html and ">-" not in html
+
+
+def test_hf_iframe_resize_js_is_wired_into_launch():
+    """تمديدُ إطار Hugging Face Space موصولٌ بـ`demo.launch` ويحتوي الحماية من الارتداد."""
+    import app as app_module
+
+    js = app_module.IFRAME_RESIZE_JS
+    for token in ("window.parent === window", "main.contain", "flexGrow", "parentIFrame",
+                  "MutationObserver", "ResizeObserver"):
+        assert token in js, f"ناقصٌ في IFRAME_RESIZE_JS: {token}"
+    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert "js=IFRAME_RESIZE_JS" in source
+
+
+def test_hf_iframe_resize_js_keeps_growing_past_four_mutations_without_looping():
+    """عكسُ عطب Gradio (`consecutive_grows > 4`): يتمدّد بعد عشر زيادات ولا يدور لانهائيًّا عند الثبات."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node غير مثبّت في البيئة")
+    import app as app_module
+
+    harness = r"""
+const assert = require("assert");
+const init = eval("(" + process.argv[1] + ")");
+
+function makeEnv(inIframe) {
+  let height = 600;
+  let rafQueue = [];
+  let moCbs = [];
+  let roCbs = [];
+  let takeRecordsCalls = 0;
+  const sizeCalls = [];
+  const winListeners = {};
+  const docListeners = {};
+
+  const win = {
+    innerHeight: 929,
+    scrollY: 0,
+    addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); },
+    parentIFrame: {
+      size: (h) => {
+        sizeCalls.push(h);
+        win.innerHeight = h;
+      },
+    },
+  };
+  win.parent = inIframe ? {} : win;
+
+  const root = {
+    style: { flexGrow: "1" },
+    getBoundingClientRect: () => ({
+      bottom: root.style.flexGrow === "0" ? height : Math.max(height, win.innerHeight),
+    }),
+  };
+  const main = {
+    firstElementChild: root,
+    getBoundingClientRect: () => ({ bottom: height }),
+  };
+
+  global.window = win;
+  global.document = {
+    querySelector: (sel) => (sel === "main.contain" ? main : null),
+    addEventListener: (ev, fn) => { (docListeners[ev] ||= []).push(fn); },
+  };
+  global.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+  global.MutationObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe() { moCbs.push(this.cb); }
+    takeRecords() { takeRecordsCalls += 1; return []; }
+  };
+  global.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe() { roCbs.push(this.cb); }
+  };
+
+  init();
+
+  const flushRaf = () => {
+    while (rafQueue.length) {
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const fn of batch) fn();
+    }
+  };
+
+  return {
+    setHeight: (h) => { height = h; },
+    triggerMo: () => { for (const cb of moCbs) cb(); },
+    triggerRo: () => { for (const cb of roCbs) cb(); },
+    flushRaf,
+    sizeCalls,
+    moCount: () => moCbs.length,
+    roCount: () => roCbs.length,
+    takeRecordsCalls: () => takeRecordsCalls,
+    flexGrow: () => root.style.flexGrow,
+  };
+}
+
+// 1) داخل إطار: ١٠ زيادات متتالية تتجاوز سقف Gradio (٤)
+const env = makeEnv(true);
+env.flushRaf();
+for (const h of [700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600]) {
+  env.setHeight(h);
+  env.triggerMo();
+  env.flushRaf();
+}
+assert.strictEqual(env.sizeCalls[env.sizeCalls.length - 1], 1632);
+assert.ok(env.sizeCalls.length >= 11, "expected initial + 10 growths");
+assert.strictEqual(env.flexGrow(), "1");
+assert.ok(env.takeRecordsCalls() > 0);
+
+// 2) ثبات الارتفاع: ٥ محفّزات إضافيّة بلا نداء جديد (لا ارتداد لانهائي)
+const settledCount = env.sizeCalls.length;
+for (let i = 0; i < 5; i++) {
+  env.triggerMo();
+  env.triggerRo();
+  env.flushRaf();
+}
+assert.strictEqual(env.sizeCalls.length, settledCount);
+
+// 3) انكماش المحتوى يعود بالارتفاع إلى 732
+env.setHeight(700);
+env.triggerMo();
+env.flushRaf();
+assert.strictEqual(env.sizeCalls[env.sizeCalls.length - 1], 732);
+
+// 4) خارج الإطار: لا مراقبون ولا نداءات لـ parentIFrame
+const standalone = makeEnv(false);
+standalone.flushRaf();
+assert.strictEqual(standalone.moCount(), 0);
+assert.strictEqual(standalone.roCount(), 0);
+assert.strictEqual(standalone.sizeCalls.length, 0);
+"""
+    proc = subprocess.run([node, "-e", harness, app_module.IFRAME_RESIZE_JS],
+                          capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"node failed:\n{proc.stderr}\n{proc.stdout}"
