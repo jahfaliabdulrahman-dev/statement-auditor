@@ -139,15 +139,16 @@ def test_a_typo_cannot_return_a_number():
 
 
 def test_every_tool_carries_the_strict_schema():
-    """**الوصولُ مُعدَّد لا مُدَّعى:** الاثنتا عشرةَ كلُّها، لا التي مُسِست في الاختبار.
+    """**الوصولُ مُعدَّد لا مُدَّعى:** الثلاثَ عشرةَ كلُّها، لا التي مُسِست في الاختبار.
 
     **والعددُ ارتفع من ٨ إلى ١٢ في R130** بأدوات البُعد الزمنيّ (`statement_period` · `balance_on` ·
-    `group_by_date` · `movement_days`) — والزيادةُ مُعلَنةٌ هنا بـسببها، لا مُسكَتٌ عنها بتوسيعٍ صامت.
+    `group_by_date` · `movement_days`)، وإلى **١٣ في 2026-12-05** بأداة `movement_extremes` —
+    والزيادةُ مُعلَنةٌ هنا بـسببها، لا مُسكَتٌ عنها بتوسيعٍ صامت.
     """
     tools = _tools()
-    assert len(tools) == 12, f"عددُ الأدوات تغيّر ({len(tools)}) ⇒ حدِّث نطاقَ الضابط"
-    assert {"statement_period", "balance_on", "group_by_date", "movement_days"} <= {
-        t.name for t in tools}, "أدواتُ الزمن غابت — وR130-1 يوجبها"
+    assert len(tools) == 13, f"عددُ الأدوات تغيّر ({len(tools)}) ⇒ حدِّث نطاقَ الضابط"
+    assert {"statement_period", "balance_on", "group_by_date", "movement_days",
+            "movement_extremes"} <= {t.name for t in tools}, "أدواتُ الزمن أو movement_extremes غابت"
     for t in tools:
         extra = (t.args_schema.model_config or {}).get("extra")
         assert extra == "forbid", f"الأداة {t.name}: extra={extra!r} ⇒ تقبل مدخلًا مجهولًا"

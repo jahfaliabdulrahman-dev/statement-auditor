@@ -139,6 +139,27 @@ def _desc(r: dict) -> str:
     return (r.get("desc") or "").replace("\n", " ").strip()
 
 
+_ABD_SPACE = re.compile(r"\bعبد\s+(?=ال)")
+_WORD_SPLIT = re.compile(r"[^\w\u0600-\u06FF]+")
+
+
+def _norm_search(text: str) -> str:
+    """تطبيعُ البحث: يوحّد المسافة في الأسماء المركّبة (عبد الله ⇄ عبدالله) مع التطبيع العربي."""
+    return _ABD_SPACE.sub("عبد", norm_ar(text).lower())
+
+
+def _keyword_match(desc: str, keyword: str) -> bool:
+    """مطابقةُ الكلمات مع تحمّل الاسم الأوسط والأسماء المركّبة — لا كسرَ لـ`norm_ar` المخزَّن."""
+    kw = _norm_search(keyword)
+    if not kw:
+        return True
+    hay = _norm_search(desc)
+    if kw in hay:
+        return True
+    tokens = [t for t in _WORD_SPLIT.split(kw) if t]
+    return bool(tokens) and all(t in hay for t in tokens)
+
+
 def used_rows_from_trace(trace: list[dict]) -> list[int]:
     """Union of the row numbers the tools actually selected — sorted, deduped.
     The evidence backbone: what BUILT the numbers, not what the prose cited."""
@@ -150,9 +171,10 @@ def used_rows_from_trace(trace: list[dict]) -> list[int]:
 COMPUTING_TOOLS = frozenset({"sum_movements", "count_movements", "group_by_date", "movement_days",
                              # **ومراجعةُ Gemini (2026-12-03):** `page_summary` تجمع صفوفَ الصفحة كلَّها ولا تُري
                              # النموذجَ إلا أوّلَها وآخرَها (عطبُ CP1 بعينه لو طُويت)؛ والأدواتُ الحتميّة بصفٍّ أو صفّين
-                             # (`balance_extremes` · `closing_balance` · `balance_on` · `statement_period`) شاهدُها هو الرقم.
-                             "page_summary", "balance_extremes", "closing_balance", "balance_on",
-                             "statement_period"})
+                             # (`balance_extremes` · `movement_extremes` · `closing_balance` · `balance_on` · `statement_period`)
+                             # شاهدُها هو الرقم.
+                             "page_summary", "balance_extremes", "movement_extremes",
+                             "closing_balance", "balance_on", "statement_period"})
 #: **أدواتُ القوائم:** حين لا تعمل أداةُ حساب، فآخرُ قائمةٍ أعادها الوكيلُ **هي** الجواب («اعرض الحركات الأكبر من…»).
 LISTING_TOOLS = frozenset({"search_rows", "page_rows"})
 
@@ -449,7 +471,6 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
         kw = (keyword or "").strip()
         lo = _parse_amount_arg(amount_min)
         hi = _parse_amount_arg(amount_max)
-        kw_norm = norm_ar(kw)
         tt = (tx_type or "").strip()
         amt = _parse_amount_arg(amount)
         pg = None if page is None else int(page)
@@ -466,7 +487,7 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
                 continue
             if not _side_match(r.get("side", ""), side):
                 continue
-            if kw_norm and kw_norm not in norm_ar(_desc(r)):
+            if kw and not _keyword_match(_desc(r), kw):
                 continue
             if tt and tt not in (r.get("type") or ""):
                 continue
@@ -659,6 +680,81 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
         # الذي أوصل إليه أصغرُ منه بكثير ⇒ يُذكر مع كلّ رصيدٍ تاريخُه والحركةُ التي أوصلت إليه، صريحًا أنّه رصيدٌ بعدها.
         return (f"أعلى رصيد = {_m(hi['balance'])} {_ref(hi)} — {_after(hi)}"
                 f" | أدنى رصيد = {_m(lo['balance'])} {_ref(lo)} — {_after(lo)}{tail}" + _unread_note())
+
+    def _parse_which(value: str) -> str:
+        w = norm_ar(value).lower()
+        if w in ("", "both", "الكل", "كلاهما"):
+            return "both"
+        if w in ("max", "اكبر", "اعلي", "الاكبر", "الاعلي"):
+            return "max"
+        if w in ("min", "اقل", "اصغر", "الاقل", "الاصغر", "ادني", "الادني"):
+            return "min"
+        raise ValueError(f"قيمة which غير معروفة: {value!r} — القيم الصحيحة: both / max / min")
+
+    @_tool
+    def movement_extremes(side: str = "الكل", keyword: str = "", tx_type: str = "",
+                          date_from: str = "", date_to: str = "",
+                          page: int | None = None, which: str = "both") -> str:
+        """أكبرُ حركةٍ وأقلُّ حركةٍ (غير صفريّة) بالفلتر، مع موقعها والتعادل إن وُجد.
+        نفس فلاتر sum_movements: side | tx_type | keyword | date_from | date_to | page.
+        which: "both" (الافتراضيّ) أو "max" (أكبر) أو "min" (أقل)."""
+        w = _parse_which(which)
+        args = {"side": side, "keyword": keyword, "tx_type": tx_type,
+                "date_from": date_from, "date_to": date_to, "page": page, "which": w}
+        if page is not None and (msg := _unread_reply(page)):
+            _record("movement_extremes", [], args)
+            return msg
+        sel = _filtered(side, keyword, tx_type, None, page,
+                        date_from=date_from, date_to=date_to)
+        d_from = _parse_date_arg(date_from, "date_from")
+        d_to = _parse_date_arg(date_to, "date_to")
+        pairs = [(r, mv) for r in sel if (mv := _dec(r.get("movement"))) is not None and mv != 0]
+        if not pairs:
+            _record("movement_extremes", [], args)
+            suffix = _unread_note() if page is None else ""
+            if d_from or d_to:
+                return _empty_result(d_from, d_to, len(undated_rows)) + suffix
+            return "لا توجد حركات مطابقة لهذا الفلتر في الكشف." + suffix
+        hi_val = max(v for _, v in pairs)
+        lo_val = min(v for _, v in pairs)
+        hi_rows = [r for r, v in pairs if v == hi_val]
+        lo_rows = [r for r, v in pairs if v == lo_val]
+        if w == "max":
+            winners = hi_rows
+        elif w == "min":
+            winners = lo_rows
+        else:
+            seen: set[int] = set()
+            winners = []
+            for r in hi_rows + lo_rows:
+                if r["row_no"] not in seen:
+                    seen.add(r["row_no"])
+                    winners.append(r)
+        _record("movement_extremes", winners, args)
+
+        def _fmt_extreme(label: str, val: Decimal, tied: list[dict]) -> str:
+            first = tied[0]
+            when = _iso_date(first) or "بلا تاريخ"
+            s = _SIDE_AR.get(first.get("side") or "", "غير محسوم")
+            tt = first.get("type") or "غير مصنّف"
+            head = (f"{label} = {_m(val)} ريال [{tt} · {s}] بتاريخ {when} "
+                    f"{_ref(first)} — {_desc(first)[:_ROW_DESC_LEN]}")
+            if len(tied) == 1:
+                return head
+            extra = "، ".join(f"{_ref(r)} ({_iso_date(r) or 'بلا تاريخ'})" for r in tied[:5])
+            more = "" if len(tied) <= 5 else f" … و{len(tied) - 5} أخرى"
+            return f"{head} (تعادلٌ في {len(tied)} حركات: {extra}{more})"
+
+        parts = []
+        if w in ("both", "max"):
+            parts.append(_fmt_extreme("أكبر حركة", hi_val, hi_rows))
+        if w in ("both", "min"):
+            parts.append(_fmt_extreme("أقل حركة", lo_val, lo_rows))
+        note = _filter_note(side, keyword, tx_type, None)
+        undated_tail = (f" · و{len(undated_rows)} صفًّا بلا تاريخٍ لم يدخل المدى"
+                        if (d_from or d_to) and undated_rows else "")
+        unread_tail = _unread_note() if page is None else ""
+        return " | ".join(parts) + f" | من {len(pairs)} حركة ({note}){undated_tail}{unread_tail}"
 
     @_tool
     def closing_balance() -> str:
@@ -952,6 +1048,6 @@ def make_qa_tools(rows: list[dict] | None = None, trace: list[dict] | None = Non
                 + (f" | أوّلُ يومٍ {used_days[0]} وآخرُها {used_days[-1]}" if used_days else "")
                 + _unread_note())
 
-    return [sum_movements, count_movements, balance_extremes,
+    return [sum_movements, count_movements, balance_extremes, movement_extremes,
             closing_balance, page_summary, page_footer, page_rows, search_rows,
             statement_period, balance_on, group_by_date, movement_days]

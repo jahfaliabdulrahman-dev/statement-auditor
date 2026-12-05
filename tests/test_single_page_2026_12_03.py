@@ -320,3 +320,107 @@ assert.strictEqual(standalone.sizeCalls.length, 0);
     proc = subprocess.run([node, "-e", harness, app_module.IFRAME_RESIZE_JS],
                           capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"node failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+# ── إصلاحاتُ التجربة الحقيقيّة على ٣٠ ورقة (2026-12-05) ──────────────────────────────────────
+
+def test_dropdown_height_and_rtl_arrow_css_present():
+    """قائمةُ الشهر محصورةُ الارتفاع ولا تمتدّ إلى أعلى الصفحة، وسهمُ الاختيار في اليسار لا يغطّي التاريخ."""
+    import app as app_module
+
+    css = app_module.RTL_CSS
+    assert "max-height: 260px !important;" in css
+    assert '.options:has(> .option-list[role="listbox"])' in css
+    assert "left: var(--size-3) !important;" in css
+    assert "right: auto !important;" in css
+    assert "padding-inline-end: var(--size-8) !important;" in css
+
+
+def test_keyword_match_handles_compound_abd_names_and_middle_names():
+    """مطابقةُ الاسم تتجاوز مسافة «عبد الله/عبدالله» ووجودَ اسم الأب/الجدّ في الوسط دون خلط الأقارب."""
+    pytest.importorskip("langchain_core")
+    from statement_qa.qa_tools import make_qa_tools
+
+    rows = [
+        {"page": 1, "date": "2025-01-10", "movement": "123.45", "balance": "1123.45",
+         "side": "credit", "type": "تحويل وارد",
+         "desc": "التحويل للحساب من حساب عبد الله سالم فهد الشمري", "kind": "txn"},
+        {"page": 2, "date": "2025-02-12", "movement": "234.56", "balance": "888.89",
+         "side": "debit", "type": "تحويل صادر",
+         "desc": "التحويل من الحساب الى حساب عبدالله سالم فهد الشمري", "kind": "txn"},
+        {"page": 3, "date": "2025-03-14", "movement": "345.67", "balance": "543.22",
+         "side": "debit", "type": "تحويل صادر",
+         "desc": "التحويل من الحساب الى حساب عبد الرحمن سالم فهد الشمري", "kind": "txn"},
+        {"page": 4, "date": "2025-04-16", "movement": "456.78", "balance": "86.44",
+         "side": "debit", "type": "تحويل صادر",
+         "desc": "التحويل من الحساب الى حساب خالد ناصر الشمري", "kind": "txn"},
+    ]
+    trace: list[dict] = []
+    tools = {t.name: t for t in make_qa_tools(rows, trace=trace)}
+    res_count = tools["count_movements"].invoke({"keyword": "عبدالله سالم الشمري"})
+    assert "العدد = 2 حركة" in res_count
+    assert trace[-1]["row_nos"] == [1, 2]
+
+    res_sum = tools["sum_movements"].invoke({"keyword": "عبد الله سالم الشمري", "tx_type": "تحويل صادر"})
+    assert "234.56" in res_sum and "عدد الحركات = 1" in res_sum
+
+    res_search = tools["search_rows"].invoke({"keyword": "عبدالله سالم الشمري"})
+    assert "2 حركة مطابقة" in res_search
+
+
+def test_movement_extremes_returns_min_max_ties_and_narrow_trace():
+    """أداةُ movement_extremes تحسب أكبر/أقل حركة بالفلاتر وتُسجّل الفائزين فقط في الأثر."""
+    pytest.importorskip("langchain_core")
+    from statement_qa.qa_tools import make_qa_tools
+
+    rows = [
+        {"page": 1, "date": "", "movement": None, "balance": "6111.11",
+         "side": "", "type": "", "desc": "الرصيد الافتتاحي", "kind": "opening"},
+        {"page": 1, "date": "2025-01-05", "movement": "43.77", "balance": "6154.88",
+         "side": "credit", "type": "تحويل وارد", "desc": "تحويل وارد 1", "kind": "txn"},
+        {"page": 1, "date": "2025-01-06", "movement": "871.13", "balance": "5283.75",
+         "side": "debit", "type": "سحب صراف آلي", "desc": "سحب صراف", "kind": "txn"},
+        {"page": 2, "date": "2025-02-01", "movement": "43.77", "balance": "5327.52",
+         "side": "credit", "type": "تحويل وارد", "desc": "تحويل وارد 2", "kind": "txn"},
+        {"page": 2, "date": "2025-02-02", "movement": "913.41", "balance": "6240.93",
+         "side": "credit", "type": "تحويل وارد", "desc": "تحويل وارد 3", "kind": "txn"},
+    ]
+    trace: list[dict] = []
+    tools = {t.name: t for t in make_qa_tools(rows, trace=trace)}
+
+    out_min = tools["movement_extremes"].invoke({"tx_type": "تحويل وارد", "which": "أقل"})
+    assert "أقل حركة = 43.77" in out_min and "تعادلٌ في 2 حركات" in out_min
+    assert trace[-1]["row_nos"] == [2, 4]
+
+    out_max = tools["movement_extremes"].invoke({"side": "دائن", "which": "max"})
+    assert "أكبر حركة = 913.41" in out_max and "أقل حركة" not in out_max
+    assert trace[-1]["row_nos"] == [5]
+
+    out_both = tools["movement_extremes"].invoke({"date_from": "2025-02-01", "date_to": "2025-02-28"})
+    assert "أكبر حركة = 913.41" in out_both and "أقل حركة = 43.77" in out_both
+    assert trace[-1]["row_nos"] == [5, 4]
+
+    with pytest.raises(ValueError, match="which"):
+        tools["movement_extremes"].invoke({"which": "invalid"})
+
+
+def test_listing_only_evidence_defaults_to_cited_rows_and_folds_full_scan(public, monkeypatch):  # noqa: F811
+    """عند اقتصار الوكيل على البحث (search_rows) مع استشهادٍ صريح، تُعرض الصفوفُ المستشهَد بها افتراضًا."""
+    app, visitor = public
+    sess = visitor()
+    app.try_now(sess)
+    _chat, _src, raw, _note = _answer(
+        app, sess, monkeypatch,
+        cited_row_ids=[7, 20],
+        computed_row_nos=[2, 3, 4, 5, 6, 7, 8, 20, 30, 35],
+        used_row_nos=[2, 3, 4, 5, 6, 7, 8, 20, 30, 35],
+        tools_used=["search_rows"],
+    )
+    df = raw["value"]
+    built = [int(n) for n, b in zip(df["#"], df[app.BUILT_COL]) if b]
+    assert built == [7, 20]
+    body, shown_note, toggle, _vis = app.evidence_panel(False, sess)
+    assert body.count("<li>") == 2 and toggle["visible"] and "10 صفوف" in toggle["label"]
+    assert "اعرض كل ما فحصه" in shown_note["value"]
+    body_all, _all_note, *_ = app.evidence_panel(True, sess)
+    assert body_all.count("<li>") == 10

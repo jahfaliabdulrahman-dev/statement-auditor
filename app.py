@@ -48,6 +48,7 @@ from statement_qa.chunking import chunk_rows
 from statement_qa.contract_rows import build_page_rows  # noqa: F401
 from statement_qa.classify import annotate_types
 from statement_qa.qa import scope_text as _scope_text_of      # **صيغةُ النطاق في موضعٍ واحد (R93-10)**
+from statement_qa.qa_tools import COMPUTING_TOOLS
 from statement_qa.retriever import build_index
 from statement_qa.vlm_reader import (
     chain_derive, fill_missing_dates, read_rows_vlm, recover_anchor,
@@ -333,6 +334,18 @@ footer { direction: ltr; }
             background: transparent !important; border: 1px solid var(--color-accent) !important;
             color: var(--color-accent) !important; }
 .filter-clear { align-self: flex-end !important; height: auto !important; max-height: 42px; margin-bottom: 4px; }
+/* ————— القوائم المنسدلة (ملاحظتا التجربة الحقيقية 2026-12-05) ————— */
+.gradio-container .options:has(> .option-list[role="listbox"]),
+.gradio-container .options:has(> .option-list[role="listbox"]) .option-list {
+  max-height: 260px !important;
+}
+.gradio-container .wrap-inner:has(> .secondary-wrap input[role="combobox"]) > .icon-wrap {
+  right: auto !important;
+  left: var(--size-3) !important;
+}
+.gradio-container .secondary-wrap:has(> input[role="combobox"]) {
+  padding-inline-end: var(--size-8) !important;
+}
 /* الأرقامُ لا تنكسر في منتصفها (مراجعةُ Gemini 2026-12-03 · مقيس: 2,557.4/8 و«الصفح/ة»): للجدول عرضٌ أدنى
    تُقرأ فيه كلُّ الخلايا، وإن ضاق صندوقُه (حاسبٌ ١٢٨٠) يُمرَّر أفقيًّا داخله بدل أن يكسر الأرقام. */
 .ledger-table .table-container { overflow-x: auto !important; }
@@ -2088,7 +2101,13 @@ def _store_evidence_views(sess, res, df: pd.DataFrame, note: str) -> None:
     cited = set(getattr(res, "cited_row_ids", None) or [])
     if not used:                                   # بلا أثر: الاستشهاداتُ بلفظها (`_typed_evidence`)
         used = sorted(cited)
-    shown = sorted((cited | set(getattr(res, "computed_row_nos", None) or [])) & set(used)) or used
+    used_set = set(used)
+    tools_used = set(getattr(res, "tools_used", None) or [])
+    witnessed_cited = cited & used_set
+    if tools_used and not (tools_used & COMPUTING_TOOLS) and witnessed_cited:
+        shown = sorted(witnessed_cited)
+    else:
+        shown = sorted((cited | set(getattr(res, "computed_row_nos", None) or [])) & used_set) or used
     if df is not None and not df.empty and "#" in df.columns:
         df.insert(1, BUILT_COL, ["✓" if int(n) in set(shown) else "" for n in df["#"]])
     warn = ""
@@ -2615,6 +2634,7 @@ with gr.Blocks(title="Bayyino · AI Bank Statement Auditor", delete_cache=DELETE
                     placeholder="اسأل عن أي مبلغ أو مجموع أو عدد أو رصيد — يُحسب بالأدوات ثم يُصاغ لك.",
                     examples=[{"text": t} for t in EXAMPLE_QUESTIONS])
                 q = gr.Textbox(show_label=False, placeholder="اكتب سؤالك عن الكشف بالعربية…",
+                               info="تلميح: لأدقّ نتيجة اذكر نوع الحركة (تحويل صادر/وارد، إيداع، سحب) أو الشهر عند الحاجة.",
                                rtl=True, submit_btn="اسأل")
                 with gr.Accordion("الصفوف التي بُني عليها الجواب", open=True, visible=False) as evidence:
                     raw_note = gr.Markdown(visible=False, rtl=True)
